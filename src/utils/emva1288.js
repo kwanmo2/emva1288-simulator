@@ -25,18 +25,30 @@ export function calculatePhotons(irradiance, wavelength, pixelArea, exposureTime
  * Calculates the Signal-to-Noise Ratio (SNR) in dB.
  * @param {number} photons - Number of incident photons
  * @param {number} qe - Quantum Efficiency (0-1)
- * @param {number} sigma_d - Temporal Dark Noise (electrons)
+ * @param {number} readNoise - Read Noise (electrons)
+ * @param {number} darkCurrent - Dark Current (electrons/sec/pixel)
+ * @param {number} exposureTime - Exposure Time (microseconds)
  * @param {number} saturation - Saturation Capacity (electrons)
  * @returns {number} SNR in dB
  */
-export function calculateSNR(photons, qe, sigma_d, saturation) {
+export function calculateSNR(photons, qe, readNoise, darkCurrent, exposureTime, saturation) {
   const signal = Math.min(photons * qe, saturation);
+
+  // Noise Sources
   const shotNoiseSquared = signal; // Poisson variance = mean
-  const darkNoiseSquared = sigma_d * sigma_d;
-  const totalNoise = Math.sqrt(shotNoiseSquared + darkNoiseSquared);
+
+  // Dark Noise = Read Noise + Dark Current Shot Noise
+  // Dark Signal = darkCurrent * exposureTime (s)
+  const exposureTimeSec = exposureTime / 1e6;
+  const darkSignal = darkCurrent * exposureTimeSec;
+  const darkShotNoiseSquared = darkSignal; // Poisson variance
+
+  const readNoiseSquared = readNoise * readNoise;
+
+  const totalNoise = Math.sqrt(shotNoiseSquared + darkShotNoiseSquared + readNoiseSquared);
 
   if (signal === 0) return 0;
-  
+
   const snr = signal / totalNoise;
   return 20 * Math.log10(snr);
 }
@@ -44,12 +56,21 @@ export function calculateSNR(photons, qe, sigma_d, saturation) {
 /**
  * Calculates Dynamic Range (DR) in dB.
  * @param {number} saturation - Saturation Capacity (electrons)
- * @param {number} sigma_d - Temporal Dark Noise (electrons)
+ * @param {number} readNoise - Read Noise (electrons)
+ * @param {number} darkCurrent - Dark Current (electrons/sec/pixel)
+ * @param {number} exposureTime - Exposure Time (microseconds)
  * @returns {number} Dynamic Range in dB
  */
-export function calculateDynamicRange(saturation, sigma_d) {
-  if (sigma_d === 0) return Infinity;
-  return 20 * Math.log10(saturation / sigma_d);
+export function calculateDynamicRange(saturation, readNoise, darkCurrent, exposureTime) {
+  const exposureTimeSec = exposureTime / 1e6;
+  const darkSignal = darkCurrent * exposureTimeSec;
+  const darkShotNoiseSquared = darkSignal;
+  const readNoiseSquared = readNoise * readNoise;
+
+  const totalDarkNoise = Math.sqrt(readNoiseSquared + darkShotNoiseSquared);
+
+  if (totalDarkNoise === 0) return Infinity;
+  return 20 * Math.log10(saturation / totalDarkNoise);
 }
 
 /**
@@ -59,31 +80,27 @@ export function calculateDynamicRange(saturation, sigma_d) {
  * @returns {number}
  */
 function gaussianRandom(mean, stdDev) {
-  const u = 1 - Math.random(); 
+  const u = 1 - Math.random();
   const v = Math.random();
-  const z = Math.sqrt( -2.0 * Math.log( u ) ) * Math.cos( 2.0 * Math.PI * v );
+  const z = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
   return z * stdDev + mean;
 }
 
 /**
- * Generates Poisson noise (approximation for large N).
- * For small N, we should use a proper Poisson generator, but for image simulation
- * where pixel values are usually > 10, Gaussian approximation is often used.
- * However, we'll implement a simple Knuth method for small lambda if needed,
- * but for performance on canvas, Gaussian approximation is standard for signal > 20.
+ * Generates Poisson noise.
  */
 function poissonRandom(lambda) {
-    if (lambda > 20) {
-        return Math.max(0, gaussianRandom(lambda, Math.sqrt(lambda)));
-    }
-    let L = Math.exp(-lambda);
-    let k = 0;
-    let p = 1;
-    do {
-        k++;
-        p *= Math.random();
-    } while (p > L);
-    return k - 1;
+  if (lambda > 20) {
+    return Math.max(0, gaussianRandom(lambda, Math.sqrt(lambda)));
+  }
+  let L = Math.exp(-lambda);
+  let k = 0;
+  let p = 1;
+  do {
+    k++;
+    p *= Math.random();
+  } while (p > L);
+  return k - 1;
 }
 
 /**
@@ -91,30 +108,39 @@ function poissonRandom(lambda) {
  * @param {number} inputPhotons - Incident photons
  * @param {number} qe - Quantum Efficiency (0-1)
  * @param {number} gain - System Gain (DN/e-)
- * @param {number} sigma_d - Temporal Dark Noise (electrons)
+ * @param {number} readNoise - Read Noise (electrons)
+ * @param {number} darkCurrent - Dark Current (electrons/sec/pixel)
+ * @param {number} exposureTime - Exposure Time (microseconds)
  * @param {number} saturation - Saturation Capacity (electrons)
  * @param {number} bitDepth - ADC Bit Depth (e.g., 8, 10, 12)
  * @returns {number} Digital Number (DN)
  */
-export function simulatePixel(inputPhotons, qe, gain, sigma_d, saturation, bitDepth) {
-    // 1. Conversion to electrons (Shot Noise)
-    const expectedElectrons = inputPhotons * qe;
-    let electrons = poissonRandom(expectedElectrons);
+export function simulatePixel(inputPhotons, qe, gain, readNoise, darkCurrent, exposureTime, saturation, bitDepth) {
+  // 1. Conversion to electrons (Signal Shot Noise)
+  const expectedSignalElectrons = inputPhotons * qe;
+  let electrons = poissonRandom(expectedSignalElectrons);
 
-    // 2. Add Dark Noise (Read Noise + Dark Current Noise combined in sigma_d for simplicity)
-    electrons += gaussianRandom(0, sigma_d);
+  // 2. Dark Current (Dark Signal + Dark Shot Noise)
+  const exposureTimeSec = exposureTime / 1e6;
+  const expectedDarkElectrons = darkCurrent * exposureTimeSec;
+  const darkElectrons = poissonRandom(expectedDarkElectrons);
 
-    // 3. Saturation
-    electrons = Math.min(electrons, saturation);
-    electrons = Math.max(0, electrons);
+  electrons += darkElectrons;
 
-    // 4. Conversion to DN (Gain)
-    let dn = electrons * gain;
+  // 3. Read Noise (Gaussian)
+  electrons += gaussianRandom(0, readNoise);
 
-    // 5. Quantization
-    const maxDN = Math.pow(2, bitDepth) - 1;
-    dn = Math.min(dn, maxDN);
-    dn = Math.round(dn);
+  // 4. Saturation
+  electrons = Math.min(electrons, saturation);
+  electrons = Math.max(0, electrons);
 
-    return dn;
+  // 5. Conversion to DN (Gain)
+  let dn = electrons * gain;
+
+  // 6. Quantization
+  const maxDN = Math.pow(2, bitDepth) - 1;
+  dn = Math.min(dn, maxDN);
+  dn = Math.round(dn);
+
+  return dn;
 }

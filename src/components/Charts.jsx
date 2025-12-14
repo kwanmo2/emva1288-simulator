@@ -4,7 +4,7 @@ import { calculateSNR, calculateDynamicRange } from '../utils/emva1288';
 
 const Charts = ({ parameters }) => {
     const data = useMemo(() => {
-        const { qe, darkNoise, saturation } = parameters;
+        const { qe, readNoise, darkCurrent, saturation, exposureTime } = parameters;
         const points = [];
 
         // Generate points from 1 photon to slightly above saturation/QE (to show clipping)
@@ -15,7 +15,7 @@ const Charts = ({ parameters }) => {
         // Generate 50 points logarithmically spaced
         for (let i = 0; i <= 50; i++) {
             const photons = minInput * Math.pow(maxInput / minInput, i / 50);
-            const snr = calculateSNR(photons, qe, darkNoise, saturation);
+            const snr = calculateSNR(photons, qe, readNoise, darkCurrent, exposureTime, saturation);
 
             // Ideal SNR (Shot noise only, QE=1) -> SNR = 20 log10(sqrt(photons)) = 10 log10(photons)
             const idealSnr = 10 * Math.log10(photons);
@@ -29,8 +29,8 @@ const Charts = ({ parameters }) => {
         return points;
     }, [parameters]);
 
-    const dr = calculateDynamicRange(parameters.saturation, parameters.darkNoise);
-    const absoluteSensitivity = parameters.darkNoise / parameters.qe; // Threshold where SNR=1 (approx)
+    const dr = calculateDynamicRange(parameters.saturation, parameters.readNoise, parameters.darkCurrent, parameters.exposureTime);
+    const absoluteSensitivity = (parameters.readNoise) / parameters.qe; // Approx simplified
 
     return (
         <div className="glass-panel" style={{ padding: '1.5rem', marginTop: '1rem' }}>

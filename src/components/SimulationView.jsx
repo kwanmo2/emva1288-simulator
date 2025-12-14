@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { simulatePixel } from '../utils/emva1288';
+import { drawLinePairs, drawUSAF1951 } from '../utils/patternGenerator';
 import Histogram from './Histogram';
 
 const SimulationView = ({ parameters }) => {
@@ -9,7 +10,8 @@ const SimulationView = ({ parameters }) => {
 
     const [imageSrc, setImageSrc] = useState(null);
     const [processing, setProcessing] = useState(false);
-    const [simulationMode, setSimulationMode] = useState('image'); // 'image' | 'uniform'
+    const [simulationMode, setSimulationMode] = useState('uniform'); // 'uniform' | 'image' | 'pattern'
+    const [patternType, setPatternType] = useState('usaf'); // 'usaf' | 'linepairs'
     const [uniformIntensity, setUniformIntensity] = useState(50); // % of max range
     const [histogramData, setHistogramData] = useState([]);
 
@@ -23,13 +25,13 @@ const SimulationView = ({ parameters }) => {
     useEffect(() => {
         if (!sourceCanvasRef.current) {
             sourceCanvasRef.current = document.createElement('canvas');
-            sourceCanvasRef.current.width = 600;
-            sourceCanvasRef.current.height = 400;
+            sourceCanvasRef.current.width = 800;
+            sourceCanvasRef.current.height = 600;
         }
         if (!simulatedCanvasRef.current) {
             simulatedCanvasRef.current = document.createElement('canvas');
-            simulatedCanvasRef.current.width = 600;
-            simulatedCanvasRef.current.height = 400;
+            simulatedCanvasRef.current.width = 800;
+            simulatedCanvasRef.current.height = 600;
         }
     }, []);
 
@@ -47,11 +49,20 @@ const SimulationView = ({ parameters }) => {
             simulatedCanvasRef.current.height = height;
         }
 
+        // Clear
+        ctx.clearRect(0, 0, width, height);
+
         if (simulationMode === 'uniform') {
             const val = Math.floor((uniformIntensity / 100) * 255);
             ctx.fillStyle = `rgb(${val}, ${val}, ${val})`;
             ctx.fillRect(0, 0, width, height);
-        } else {
+        } else if (simulationMode === 'pattern') {
+            if (patternType === 'linepairs') {
+                drawLinePairs(ctx, width, height, 20, 'square', 0);
+            } else {
+                drawUSAF1951(ctx, width, height, 1.0);
+            }
+        } else if (simulationMode === 'image') {
             if (imageSrc) {
                 const img = new Image();
                 img.onload = () => {
@@ -59,25 +70,35 @@ const SimulationView = ({ parameters }) => {
                 };
                 img.src = imageSrc;
             } else {
-                const gradient = ctx.createLinearGradient(0, 0, width, height);
-                gradient.addColorStop(0, '#101010');
-                gradient.addColorStop(0.5, '#808080');
-                gradient.addColorStop(1, '#ffffff');
-                ctx.fillStyle = gradient;
+                // Placeholder text if no image
+                ctx.fillStyle = '#333';
                 ctx.fillRect(0, 0, width, height);
-
-                ctx.fillStyle = '#ff0000';
-                ctx.fillRect(50, 50, 100, 100);
-                ctx.fillStyle = '#00ff00';
-                ctx.beginPath();
-                ctx.arc(300, 100, 50, 0, 2 * Math.PI);
-                ctx.fill();
-                ctx.fillStyle = '#0000ff';
-                ctx.font = '30px Arial';
-                ctx.fillText('EMVA1288', 150, 250);
+                ctx.fillStyle = '#666';
+                ctx.font = '20px Arial';
+                ctx.fillText('Please upload an image', 50, 50);
             }
         }
-    }, [simulationMode, uniformIntensity, imageSrc]);
+
+        // Apply Lens Blur (Gaussian) if > 0
+        if (parameters.lensBlur > 0) {
+            // Simple canvas filter (available in recent browsers)
+            // or manual convolution. manual is slow in JS.
+            // ctx.filter = ... works in Chrome/Firefox.
+            // But we need to apply it destructively to the source data *before* noise simulation.
+            // The most robust component way:
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = width;
+            tempCanvas.height = height;
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCtx.filter = `blur(${parameters.lensBlur}px)`;
+            tempCtx.drawImage(srcCanvas, 0, 0);
+
+            // Copy back
+            ctx.clearRect(0, 0, width, height);
+            ctx.drawImage(tempCanvas, 0, 0);
+        }
+
+    }, [simulationMode, uniformIntensity, patternType, imageSrc, parameters.lensBlur]);
 
     // Run Simulation (Full Resolution)
     useEffect(() => {
@@ -96,7 +117,8 @@ const SimulationView = ({ parameters }) => {
             const sourceData = sCtx.getImageData(0, 0, width, height);
             const destData = dCtx.createImageData(width, height);
 
-            const { qe, gain, darkNoise, saturation, bitDepth, exposureTime, sensorType } = parameters;
+            // New Parameters
+            const { qe, gain, readNoise, darkCurrent, saturation, bitDepth, exposureTime, sensorType } = parameters;
 
             const bins = new Array(256).fill(0);
 
@@ -106,11 +128,11 @@ const SimulationView = ({ parameters }) => {
                 let b = sourceData.data[i + 2] / 255;
 
                 if (sensorType === 'Mono') {
-                    // Convert to luminance
+                    // Luminance
                     const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                    const inputPhotons = lum * exposureTime; // Simple Flux Model
 
-                    const inputPhotons = lum * exposureTime;
-                    const simulatedDN = simulatePixel(inputPhotons, qe, gain, darkNoise, saturation, bitDepth);
+                    const simulatedDN = simulatePixel(inputPhotons, qe, gain, readNoise, darkCurrent, exposureTime, saturation, bitDepth);
 
                     const maxDN = Math.pow(2, bitDepth) - 1;
                     let displayVal = (simulatedDN / maxDN) * 255;
@@ -127,7 +149,7 @@ const SimulationView = ({ parameters }) => {
                     const channels = [r, g, b];
                     for (let c = 0; c < 3; c++) {
                         const inputPhotons = channels[c] * exposureTime;
-                        const simulatedDN = simulatePixel(inputPhotons, qe, gain, darkNoise, saturation, bitDepth);
+                        const simulatedDN = simulatePixel(inputPhotons, qe, gain, readNoise, darkCurrent, exposureTime, saturation, bitDepth);
 
                         const maxDN = Math.pow(2, bitDepth) - 1;
                         let displayVal = (simulatedDN / maxDN) * 255;
@@ -152,10 +174,10 @@ const SimulationView = ({ parameters }) => {
             setProcessing(false);
         };
 
-        const timeoutId = setTimeout(processImage, 50);
+        const timeoutId = setTimeout(processImage, 100); // 100ms debounce
         return () => clearTimeout(timeoutId);
 
-    }, [parameters, simulationMode, uniformIntensity, imageSrc]);
+    }, [parameters, simulationMode, uniformIntensity, patternType, imageSrc]);
 
     // Render Viewport (Zoom/Pan)
     useEffect(() => {
@@ -178,20 +200,13 @@ const SimulationView = ({ parameters }) => {
 
     }, [scale, offset, processing, parameters, simulationMode, uniformIntensity]);
 
-    // Attach non-passive wheel listener to prevent scrolling
+    // Attach non-passive wheel listener
     useEffect(() => {
         const canvas = canvasRef.current;
         if (!canvas) return;
-
-        const onWheel = (e) => {
-            e.preventDefault();
-        };
-
+        const onWheel = (e) => { e.preventDefault(); };
         canvas.addEventListener('wheel', onWheel, { passive: false });
-
-        return () => {
-            canvas.removeEventListener('wheel', onWheel);
-        };
+        return () => { canvas.removeEventListener('wheel', onWheel); };
     }, []);
 
     // Event Handlers
@@ -275,22 +290,9 @@ const SimulationView = ({ parameters }) => {
 
                     <div style={{ display: 'flex', background: 'var(--color-bg-secondary)', borderRadius: 'var(--radius-md)', padding: '2px' }}>
                         <button
-                            onClick={() => setSimulationMode('image')}
-                            style={{
-                                padding: '0.25rem 0.75rem',
-                                fontSize: '0.875rem',
-                                backgroundColor: simulationMode === 'image' ? 'var(--color-bg-tertiary)' : 'transparent',
-                                color: simulationMode === 'image' ? 'white' : 'var(--color-text-muted)',
-                                boxShadow: 'none'
-                            }}
-                        >
-                            Image
-                        </button>
-                        <button
                             onClick={() => setSimulationMode('uniform')}
                             style={{
                                 padding: '0.25rem 0.75rem',
-                                fontSize: '0.875rem',
                                 backgroundColor: simulationMode === 'uniform' ? 'var(--color-bg-tertiary)' : 'transparent',
                                 color: simulationMode === 'uniform' ? 'white' : 'var(--color-text-muted)',
                                 boxShadow: 'none'
@@ -298,13 +300,35 @@ const SimulationView = ({ parameters }) => {
                         >
                             Uniform
                         </button>
+                        <button
+                            onClick={() => setSimulationMode('pattern')}
+                            style={{
+                                padding: '0.25rem 0.75rem',
+                                backgroundColor: simulationMode === 'pattern' ? 'var(--color-bg-tertiary)' : 'transparent',
+                                color: simulationMode === 'pattern' ? 'white' : 'var(--color-text-muted)',
+                                boxShadow: 'none'
+                            }}
+                        >
+                            Pattern
+                        </button>
+                        <button
+                            onClick={() => setSimulationMode('image')}
+                            style={{
+                                padding: '0.25rem 0.75rem',
+                                backgroundColor: simulationMode === 'image' ? 'var(--color-bg-tertiary)' : 'transparent',
+                                color: simulationMode === 'image' ? 'white' : 'var(--color-text-muted)',
+                                boxShadow: 'none'
+                            }}
+                        >
+                            Image
+                        </button>
                     </div>
                 </div>
             </div>
 
             {simulationMode === 'uniform' && (
                 <div style={{ width: '100%', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                    <label style={{ whiteSpace: 'nowrap' }}>Mean Intensity ({uniformIntensity}%)</label>
+                    <label style={{ whiteSpace: 'nowrap' }}>Intensity ({uniformIntensity}%)</label>
                     <input
                         type="range"
                         min="0"
@@ -313,6 +337,26 @@ const SimulationView = ({ parameters }) => {
                         onChange={(e) => setUniformIntensity(parseInt(e.target.value))}
                         style={{ flex: 1 }}
                     />
+                </div>
+            )}
+
+            {simulationMode === 'pattern' && (
+                <div style={{ width: '100%', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                    <select
+                        value={patternType}
+                        onChange={(e) => setPatternType(e.target.value)}
+                        style={{
+                            padding: '0.25rem',
+                            background: 'var(--color-bg-tertiary)',
+                            color: 'var(--color-text-primary)',
+                            border: 'none',
+                            borderRadius: '4px'
+                        }}
+                    >
+                        <option value="usaf">USAF 1951</option>
+                        <option value="linepairs">Line Pairs</option>
+                    </select>
+                    <span style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>Magnification simulated via Zoom</span>
                 </div>
             )}
 
@@ -338,12 +382,12 @@ const SimulationView = ({ parameters }) => {
                 boxShadow: 'var(--shadow-md)',
                 position: 'relative',
                 width: '100%',
-                height: '600px', // Increased height
+                height: '600px',
                 cursor: isDragging ? 'grabbing' : 'grab'
             }}>
                 <canvas
                     ref={canvasRef}
-                    width={800} // Increased resolution
+                    width={800}
                     height={600}
                     style={{ display: 'block', width: '100%', height: '100%' }}
                     onWheel={handleWheel}
@@ -360,7 +404,7 @@ const SimulationView = ({ parameters }) => {
             <Histogram data={histogramData} bitDepth={parameters.bitDepth} />
 
             <div style={{ marginTop: '1rem', fontSize: '0.875rem', color: 'var(--color-text-muted)', textAlign: 'center' }}>
-                <p>Scroll to Zoom, Drag to Pan. Visualizing noise and saturation effects.</p>
+                <p>Scroll: Zoom | Drag: Pan | Params: Lens Blur & Noise</p>
             </div>
         </div>
     );
